@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.8 - 2026-11-29
+
+### Fixed
+- Android in-app chimes and foreground volume keys now use the alarm volume stream instead of media volume.
+
+### Changed
+- Android release toolchain updated to AGP 9.3.1, Gradle 9.5.0, and built-in Kotlin.
+- Narrowed R8 keep rules; release DEX size and R8 optimization metrics improved.
+- Migrated Flutter Material imports to the `material_ui` package for Flutter 3.50 compatibility.
+
+### Tests
+- Release AAB built successfully; all 9 Flutter tests passed.
+- Pixel 7 emulator (Android 17 / API 37) verified app launch, timer/countdown, ongoing and completion notifications, notification-tap resume, and alarm-stream volume-key behavior.
+
+### Release
+- Version bump to 1.3.8+15 for Google Play.
+
 ## 1.3.7 - 2026-11-08
 
 ### Fixed

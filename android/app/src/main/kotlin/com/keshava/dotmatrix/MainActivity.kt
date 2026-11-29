@@ -32,6 +32,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Route hardware volume keys to the alarm stream.
+        setVolumeControlStream(AudioManager.STREAM_ALARM)
         EndNotificationChannels.cleanupLegacy(this)
         try {
             val attrs = window.attributes
@@ -294,7 +296,7 @@ class MainActivity : FlutterActivity() {
             afd.close()
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
@@ -331,7 +333,7 @@ class MainActivity : FlutterActivity() {
         if (soundPool != null) return
         try {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             soundPool = SoundPool.Builder().setMaxStreams(4).setAudioAttributes(attrs).build()
