@@ -11,7 +11,6 @@ import 'burn_in_policy.dart';
 const int cols = 6;
 const int rows = 10;
 const Color neon = Color(0xFF39FF14);
-const Color offColor = Color(0xFF1C1C1C);
 const Duration holdToEnd = Duration(milliseconds: 700);
 const Duration endFlash = Duration(seconds: 8);
 const Duration doneTimeout = Duration(seconds: 60);
@@ -39,10 +38,12 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
       kDebugMode && bool.fromEnvironment('BURN_IN_DEMO');
 
   Timer? _uiTimer;
-  Timer? _lateDimTimer;
   Timer? _doneDimTimer;
   Timer? _doneSleepTimer;
+  Duration? _uiTimerPeriod;
   DateTime? _lastPointerDown;
+  double? _lastBrightnessRequest;
+  bool _hasBrightnessRequest = false;
 
   BurnInConfig get _burnConfig =>
       _burnInDemo ? BurnInConfig.demo() : BurnInConfig.normal;
@@ -66,7 +67,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
   bool get running => end != null && endingSince == null;
 
   bool _notificationsAllowed = false;
-  Timer? _dimTimer;
   bool _swallow = false;
   DateTime? _lockedUntil;
 
@@ -84,9 +84,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     });
     _requestNotificationPermission();
     unawaited(_setScreenBrightness(null));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _screenChannel.invokeMethod('preloadSounds').catchError((_) {});
-    });
     final ie = widget.initialEndMs;
     final it = widget.initialTotal;
     if (ie != null && it != null) {
@@ -118,8 +115,9 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // Release this State from the static channel so it can be collected.
+    _screenChannel.setMethodCallHandler(null);
     _uiTimer?.cancel();
-    _dimTimer?.cancel();
     _doneDimTimer?.cancel();
     _doneSleepTimer?.cancel();
     super.dispose();
@@ -226,6 +224,9 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
         _doneDimTimer?.cancel();
         _doneSleepTimer?.cancel();
         _reset(auto: true);
+      } else if (_tickPeriod() != _uiTimerPeriod) {
+        // Leave the fast animated window and settle to the 1s watch tick.
+        _startUiTimer();
       }
       return;
     }
@@ -378,15 +379,17 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
       endingSince = null;
       holdSince = null;
     });
+    // No dangling done-phase timers after a manual dismiss.
+    _doneDimTimer?.cancel();
+    _doneDimTimer = null;
+    _doneSleepTimer?.cancel();
+    _doneSleepTimer = null;
     _clearPersisted();
     _cancelNotification();
     _cancelEndNotification();
     _setKeepScreenOn(false);
     _setLowRefresh(false);
     _setScreenBrightness(null);
-    _lateDimTimer?.cancel();
-    _lateDimTimer = null;
-    _dimTimer?.cancel();
     _stopUiTimer();
     _lastPointerDown = null;
     if (wasEnding) _stopSound();
@@ -405,24 +408,48 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     return end!.subtract(Duration(seconds: seconds));
   }
 
-  void _startUiTimer() {
-    _uiTimer?.cancel();
-    final period = endingSince != null
+  // Glow/fade window plus a couple of extra fast ticks to land the final frame.
+  Duration get _doneAnimationWindow =>
+      _burnConfig.doneGlow + const Duration(milliseconds: 200);
+
+  Duration _tickPeriod() {
+    if (endingSince == null) return const Duration(seconds: 1);
+    // The done phase only animates through the glow/fade window. After that
+    // the tick exists only to watch the auto-reset deadline
+    // (endFlash + doneTimeout) at 1 Hz granularity.
+    final doneElapsed = DateTime.now().difference(endingSince!);
+    return doneElapsed <= _doneAnimationWindow
         ? const Duration(milliseconds: 100)
         : const Duration(seconds: 1);
+  }
+
+  void _startUiTimer() {
+    _uiTimer?.cancel();
+    final period = _tickPeriod();
+    _uiTimerPeriod = period;
     _uiTimer = Timer.periodic(period, (_) {
       if (!mounted) return;
       _onTick();
-      if (running || endingSince != null || preview > 0) setState(() {});
+      // Skip rebuilds while the done visual is static (post-glow).
+      final doneAnimating = endingSince != null &&
+          DateTime.now().difference(endingSince!) <= _doneAnimationWindow;
+      if (running || preview > 0 || doneAnimating) setState(() {});
     });
   }
 
   void _stopUiTimer() {
     _uiTimer?.cancel();
     _uiTimer = null;
+    _uiTimerPeriod = null;
   }
 
   Future<void> _setScreenBrightness(double? level) async {
+    // Dedupe: skip the platform call when the requested level is unchanged.
+    // The first request after State creation is always sent so a hot restart
+    // re-syncs with whatever the window currently shows.
+    if (_hasBrightnessRequest && level == _lastBrightnessRequest) return;
+    _lastBrightnessRequest = level;
+    _hasBrightnessRequest = true;
     try {
       if (level == null) {
         await _screenChannel.invokeMethod('setDimmed', {'on': false});
@@ -655,6 +682,28 @@ class _GridPainter extends CustomPainter {
     final cell = s.width / cols;
     final r = cell * 0.40;
 
+    // Reused for all dots in this pass; helpers set color before each draw.
+    final offPaint = Paint();
+    final litGlow = Paint()
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.45);
+    final litCore = Paint();
+    final passedCore = Paint()..color = neon.withValues(alpha: 0.08);
+    final passedRing = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..color = neon.withValues(alpha: 0.30);
+    final headGlow = Paint()
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.6);
+    final headCore = Paint();
+    final headTrack = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    final headFill = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+
     final remMs = state.remainingMs;
     final running = state.end != null && state.endingSince == null;
     final cur = running ? (remMs / 60000).ceil() - 1 : -1;
@@ -673,120 +722,90 @@ class _GridPainter extends CustomPainter {
       final o = Offset((i % cols + 0.5) * cell, (i ~/ cols + 0.5) * cell);
       if (state.endingSince != null) {
         if (i < state.total) {
-          _lit(c, o, r, burnIn.litIntensity.clamp(0.0, 1.0));
+          _lit(c, o, r, burnIn.litIntensity.clamp(0.0, 1.0), litGlow, litCore);
         } else {
-          _off(c, o, r, burnIn.unlitColor);
+          _off(c, o, r, offPaint, burnIn.unlitColor);
         }
       } else if (state.end != null) {
         if (i < cur) {
-          _lit(c, o, r, burnIn.litIntensity.clamp(0.0, 1.0));
+          _lit(c, o, r, burnIn.litIntensity.clamp(0.0, 1.0), litGlow, litCore);
         } else if (i == cur) {
           if (burnIn.pulse) {
-            _current(c, o, r, pulse, minuteFrac);
+            _current(c, o, r, pulse, minuteFrac, headGlow, headCore, headTrack, headFill);
           } else {
-            _currentStatic(c, o, r, minuteFrac, burnIn.headIntensity);
+            _currentStatic(
+              c,
+              o,
+              r,
+              minuteFrac,
+              burnIn.headIntensity,
+              headCore,
+              headTrack,
+              headFill,
+            );
           }
         } else if (i < state.total) {
-          _passed(c, o, r);
+          _passed(c, o, r, passedCore, passedRing);
         } else {
-          _off(c, o, r, burnIn.unlitColor);
+          _off(c, o, r, offPaint, burnIn.unlitColor);
         }
       } else {
-        i < state.preview ? _lit(c, o, r, 0.6) : _off(c, o, r, burnIn.unlitColor);
+        i < state.preview
+            ? _lit(c, o, r, 0.6, litGlow, litCore)
+            : _off(c, o, r, offPaint, burnIn.unlitColor);
       }
     }
 
   }
 
 
-  void _off(Canvas c, Offset o, double r, [Color? color]) =>
-      c.drawCircle(o, r * 0.55, Paint()..color = (color ?? offColor));
-
-  void _lit(Canvas c, Offset o, double r, double a) {
-    c.drawCircle(
-      o,
-      r * 1.05,
-      Paint()
-        ..color = neon.withValues(alpha: 0.45 * a)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.45),
-    );
-    c.drawCircle(o, r, Paint()..color = neon.withValues(alpha: a));
+  void _off(Canvas c, Offset o, double r, Paint paint, Color color) {
+    paint.color = color;
+    c.drawCircle(o, r * 0.55, paint);
   }
 
-  void _passed(Canvas c, Offset o, double r) {
-    c.drawCircle(o, r, Paint()..color = neon.withValues(alpha: 0.08));
-    c.drawCircle(
-      o,
-      r - 0.75,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5
-        ..color = neon.withValues(alpha: 0.30),
-    );
+  void _lit(Canvas c, Offset o, double r, double a, Paint glow, Paint core) {
+    glow.color = neon.withValues(alpha: 0.45 * a);
+    c.drawCircle(o, r * 1.05, glow);
+    core.color = neon.withValues(alpha: a);
+    c.drawCircle(o, r, core);
   }
 
-  void _current(Canvas c, Offset o, double r, double p, double frac) {
-    c.drawCircle(
-      o,
-      r * (1.15 + 0.45 * p),
-      Paint()
-        ..color = neon.withValues(alpha: 0.20 + 0.40 * p)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.6),
-    );
-    c.drawCircle(
-      o,
-      r,
-      Paint()..color = neon.withValues(alpha: 0.75 + 0.25 * p),
-    );
+  void _passed(Canvas c, Offset o, double r, Paint core, Paint ring) {
+    c.drawCircle(o, r, core);
+    c.drawCircle(o, r - 0.75, ring);
+  }
+
+  void _current(Canvas c, Offset o, double r, double p, double frac,
+      Paint glow, Paint core, Paint track, Paint fill) {
+    glow.color = neon.withValues(alpha: 0.20 + 0.40 * p);
+    c.drawCircle(o, r * (1.15 + 0.45 * p), glow);
+    core.color = neon.withValues(alpha: 0.75 + 0.25 * p);
+    c.drawCircle(o, r, core);
     final ring = Rect.fromCircle(center: o, radius: r * 1.22);
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..color = neon.withValues(alpha: 0.12);
+    track.color = neon.withValues(alpha: 0.12);
     c.drawArc(ring, 0, 2 * math.pi, false, track);
-    final fill = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..color = neon;
+    fill.color = neon;
     c.drawArc(ring, -math.pi / 2, 2 * math.pi * frac, false, fill);
   }
 
-  void _currentStatic(Canvas c, Offset o, double r, double frac, double intensity) {
+  void _currentStatic(Canvas c, Offset o, double r, double frac,
+      double intensity, Paint core, Paint track, Paint fill) {
     final alpha = intensity.clamp(0.0, 1.0);
-    c.drawCircle(
-      o,
-      r,
-      Paint()..color = neon.withValues(alpha: alpha),
-    );
+    core.color = neon.withValues(alpha: alpha);
+    c.drawCircle(o, r, core);
     final ring = Rect.fromCircle(center: o, radius: r * 1.22);
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..color = neon.withValues(alpha: 0.12 * alpha);
+    track.color = neon.withValues(alpha: 0.12 * alpha);
     c.drawArc(ring, 0, 2 * math.pi, false, track);
-    final fill = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..color = neon.withValues(alpha: alpha);
+    fill.color = neon.withValues(alpha: alpha);
     c.drawArc(ring, -math.pi / 2, 2 * math.pi * frac, false, fill);
   }
 
   @override
   bool shouldRepaint(covariant _GridPainter old) =>
-      old.state.end != state.end ||
-      old.state.endingSince != state.endingSince ||
-      old.state.preview != state.preview ||
-      old.state.total != state.total ||
-      old.burnIn.phase != burnIn.phase ||
-      old.burnIn.brightnessOverride != burnIn.brightnessOverride ||
-      old.burnIn.shiftIndex != burnIn.shiftIndex ||
-      old.burnIn.litIntensity != burnIn.litIntensity ||
-      old.burnIn.headIntensity != burnIn.headIntensity ||
-      old.burnIn.unlitColor != burnIn.unlitColor ||
-      old.burnIn.pulse != burnIn.pulse;
+      // Both painters wrap the same mutable State, so old.state.* == state.*
+      // always. Rebuilds are tick/touch-driven (1 Hz running, 10 Hz done),
+      // so repaint on every new painter; painting 60 circles is cheap.
+      true;
 
 }

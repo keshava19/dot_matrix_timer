@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.9 - 2026-12-01
+
+### Fixed
+- Brightness updates no longer fire a platform call every tick: `setDimmed` is deduplicated, and the native side only rewrites window attributes when the value actually changes, eliminating steady-state platform traffic and relayouts.
+- Tap-dismissing a finished timer no longer leaves the done-phase dim/sleep timers dangling.
+- `MediaPlayer` instances are released on activity destroy, and a failed `preparePlayer` no longer leaks a player.
+- `_GridPainter.shouldRepaint` now reports truthfully instead of comparing state that is always identical.
+
+### Changed
+- Removed the unused SoundPool preload subsystem and dead brightness/timeout channel code.
+- The done phase animates at 10 Hz only through the glow/fade window, then settles to the 1 Hz auto-reset watch.
+- `_TimerScreenState.dispose` clears the platform channel handler so the State can be collected.
+
+### Performance
+- The dot-matrix painter reuses `Paint`/`MaskFilter` instances instead of allocating per dot (11 paints and 2 blur filters per pass, versus ~120/60 before).
+- Pixel 7 emulator measurements: `setDimmed` sends 57 → 4 over a 56 s run, done-phase rebuilds 671 → 91, SoundPools 6 → 0, MediaPlayers released 0/5 → 5/5.
+
+### Tests
+- `flutter analyze` clean; all 9 Flutter tests pass.
+
+### Release
+- Version bump to 1.3.9+16.
+- Sideloaded on Pixel 7 (Android 17 / API 37): cold launch, notification permission, 1-minute countdown with ongoing notification, and hold-to-end all verified; no crashes in logcat.
+
 ## 1.3.8 - 2026-11-29
 
 ### Fixed

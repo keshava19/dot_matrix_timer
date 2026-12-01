@@ -10,10 +10,8 @@ import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.SoundPool
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ActivityCompat
@@ -52,15 +50,23 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        startPlayer?.release()
+        startPlayer = null
+        endPlayer?.release()
+        endPlayer = null
+        super.onDestroy()
+    }
+
     private val channelName = "dot_matrix_timer/screen"
     private val timerNotificationId = 1001
     private val timerNotificationChannel = "dot_matrix_timer_timer"
 
     private var startPlayer: MediaPlayer? = null
     private var endPlayer: MediaPlayer? = null
-    private var soundPool: SoundPool? = null
-    private var startSoundId: Int = 0
-    private var soundsLoaded: Boolean = false
+
+    // Tracks what the window actually shows; onCreate sets BRIGHTNESS_OVERRIDE_NONE.
+    private var appliedBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -98,28 +104,24 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
-                    "getScreenTimeout" -> {
-                        val timeout = try {
-                            Settings.System.getInt(
-                                contentResolver,
-                                Settings.System.SCREEN_OFF_TIMEOUT,
-                                30000
-                            )
-                        } catch (_: Exception) {
-                            30000
-                        }
-                        result.success(timeout)
-                    }
                     "setDimmed" -> {
                         val on = call.argument<Boolean>("on") ?: false
                         val level = (call.argument<Number>("level") ?: 0.15).toFloat()
-                        try {
-                            val attrs = window.attributes
-                            attrs.screenBrightness =
-                                if (on) level else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                            window.attributes = attrs
-                        } catch (_: Exception) {
-                            // best effort
+                        val desired =
+                            if (on) level
+                            else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        // Only touch the window when the value actually changes;
+                        // assigning window.attributes forces a native relayout.
+                        if (desired != appliedBrightness) {
+                            try {
+                                val attrs = window.attributes
+                                attrs.screenBrightness = desired
+                                window.attributes = attrs
+                                // Record only on success so a failed update is retried later.
+                                appliedBrightness = desired
+                            } catch (_: Exception) {
+                                // best effort
+                            }
                         }
                         result.success(null)
                     }
@@ -142,10 +144,6 @@ class MainActivity : FlutterActivity() {
                     }
                     "stopSound" -> {
                         stopSoundFade()
-                        result.success(null)
-                    }
-                    "preloadSounds" -> {
-                        preloadSounds()
                         result.success(null)
                     }
                     "scheduleEndNotification" -> {
@@ -283,7 +281,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun preparePlayer(assetName: String): MediaPlayer? {
-        return try {
+        val mp = MediaPlayer()
+        try {
             val resName = assetName.substringBeforeLast(".")
             val resId = resources.getIdentifier(resName, "raw", packageName)
             val afd: AssetFileDescriptor = if (resId != 0) {
@@ -291,9 +290,11 @@ class MainActivity : FlutterActivity() {
             } else {
                 assets.openFd("flutter_assets/assets/sounds/$assetName")
             }
-            val mp = MediaPlayer()
-            mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-            afd.close()
+            try {
+                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            } finally {
+                afd.close()
+            }
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
@@ -301,10 +302,14 @@ class MainActivity : FlutterActivity() {
                     .build()
             )
             mp.prepare()
-            mp
+            return mp
         } catch (e: Exception) {
             android.util.Log.e("DotMatrixTimerAudio", "preparePlayer failed for $assetName", e)
-            null
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
+            return null
         }
     }
 
@@ -327,33 +332,6 @@ class MainActivity : FlutterActivity() {
                 p.start()
             }
         } catch (_: Exception) {}
-    }
-
-    private fun preloadSounds() {
-        if (soundPool != null) return
-        try {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            soundPool = SoundPool.Builder().setMaxStreams(4).setAudioAttributes(attrs).build()
-            soundPool?.setOnLoadCompleteListener { _, sampleId, status ->
-                if (status == 0) {
-                    startSoundId = sampleId
-                    soundsLoaded = true
-                    android.util.Log.d("DotMatrixTimerAudio", "SoundPool loaded $sampleId")
-                }
-            }
-            val afd = try {
-                resources.openRawResourceFd(R.raw.start)
-            } catch (_: Exception) {
-                assets.openFd("flutter_assets/assets/sounds/start.ogg")
-            }
-            startSoundId = soundPool?.load(afd, 1) ?: 0
-            afd.close()
-        } catch (e: Exception) {
-            android.util.Log.e("DotMatrixTimerAudio", "preloadSounds failed", e)
-        }
     }
 
     private fun stopSoundFade() {
