@@ -1,1 +1,1 @@
-Dot Matrix v1.3.8+15: Android timer chimes and volume keys now use the alarm volume setting. Includes Android reliability and release-optimization updates.
+Dot Matrix v1.3.9+16: Improved performance and reliability, with smoother timer completion behavior and reduced unnecessary background work. Fixed cleanup issues when dismissing a finished timer.
