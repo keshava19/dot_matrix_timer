@@ -13,6 +13,37 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 
+/** What a fired completion alarm should do. */
+enum class AlarmAction {
+    /** Stale (cancelled/replaced) or no record: do nothing. */
+    IGNORE,
+
+    /** Fired too early (inexact alarm / clock skew): re-arm for the deadline. */
+    RESCHEDULE,
+
+    /** The timer genuinely completed. */
+    DELIVER,
+}
+
+/**
+ * Pure decision for a fired completion alarm. Extracted so the stale/early paths
+ * can be unit-tested without an Android runtime.
+ */
+object AlarmGate {
+    fun decide(
+        record: TimerStore.Record?,
+        generation: Long,
+        bootId: String?,
+        nowElapsedMs: Long,
+    ): AlarmAction {
+        if (record == null) return AlarmAction.IGNORE
+        if (generation >= 0 && generation != record.generation) return AlarmAction.IGNORE
+        if (bootId != null && bootId != record.bootId) return AlarmAction.IGNORE
+        if (nowElapsedMs < record.deadlineElapsedMs) return AlarmAction.RESCHEDULE
+        return AlarmAction.DELIVER
+    }
+}
+
 object EndNotificationChannels {
     const val ID = "dot_matrix_timer_end_v4"
 
@@ -85,32 +116,33 @@ class EndNotificationReceiver : BroadcastReceiver() {
         // A cancelled or replaced timer must not produce a notification.
         if (record == null) return
 
-        val gen = intent.getLongExtra(EXTRA_GENERATION, -1L)
         val bootId = intent.getStringExtra(EXTRA_BOOT_ID)
-        if (gen >= 0 && gen != record.generation) return
-        if (bootId != null && bootId != record.bootId) return
-
-        // Early delivery (clock skew / inexact alarm): reschedule, do not fire.
-        if (nowElapsed < record.deadlineElapsedMs) {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = PendingIntent.getBroadcast(
-                context, 0,
-                Intent(context, EndNotificationReceiver::class.java).apply {
-                    putExtra(EXTRA_GENERATION, record.generation)
-                    putExtra(EXTRA_BOOT_ID, record.bootId)
-                    putExtra(EXTRA_DEADLINE_ELAPSED, record.deadlineElapsedMs)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            try {
-                am.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    record.deadlineElapsedMs,
-                    pi,
+        val gen = intent.getLongExtra(EXTRA_GENERATION, -1L)
+        when (AlarmGate.decide(record, gen, bootId, nowElapsed)) {
+            AlarmAction.IGNORE -> return
+            AlarmAction.RESCHEDULE -> {
+                // Early delivery (clock skew / inexact alarm): re-arm, do not fire.
+                val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val pi = PendingIntent.getBroadcast(
+                    context, 0,
+                    Intent(context, EndNotificationReceiver::class.java).apply {
+                        putExtra(EXTRA_GENERATION, record.generation)
+                        putExtra(EXTRA_BOOT_ID, record.bootId)
+                        putExtra(EXTRA_DEADLINE_ELAPSED, record.deadlineElapsedMs)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
-            } catch (_: Exception) {
+                try {
+                    am.setExactAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        record.deadlineElapsedMs,
+                        pi,
+                    )
+                } catch (_: Exception) {
+                }
+                return
             }
-            return
+            AlarmAction.DELIVER -> Unit
         }
 
         // The timer has genuinely completed: clear the record so this is

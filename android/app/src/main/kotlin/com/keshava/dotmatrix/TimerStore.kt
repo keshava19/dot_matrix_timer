@@ -7,25 +7,81 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
 
+/** Minimal persistence surface so the store can run in plain JVM unit tests. */
+interface TimerStorage {
+    fun bool(key: String, def: Boolean): Boolean
+    fun long(key: String, def: Long): Long
+    fun int(key: String, def: Int): Int
+    fun text(key: String): String?
+
+    /** Writes every entry in one commit; a `null` value removes the key. */
+    fun write(values: Map<String, Any?>)
+}
+
+/** Clock + boot identity, injectable so boot transitions can be tested. */
+interface TimeSource {
+    fun elapsedMs(): Long
+    fun wallMs(): Long
+    fun bootId(): String
+}
+
+class SharedPrefsStorage(private val prefs: SharedPreferences) : TimerStorage {
+    override fun bool(key: String, def: Boolean): Boolean = prefs.getBoolean(key, def)
+    override fun long(key: String, def: Long): Long = prefs.getLong(key, def)
+    override fun int(key: String, def: Int): Int = prefs.getInt(key, def)
+    override fun text(key: String): String? = prefs.getString(key, null)
+
+    override fun write(values: Map<String, Any?>) {
+        val editor = prefs.edit()
+        values.forEach { (key, value) ->
+            when (value) {
+                null -> editor.remove(key)
+                is Boolean -> editor.putBoolean(key, value)
+                is Long -> editor.putLong(key, value)
+                is Int -> editor.putInt(key, value)
+                is String -> editor.putString(key, value)
+                else -> error("unsupported pref type for $key")
+            }
+        }
+        editor.commit()
+    }
+}
+
+class AndroidTimeSource(context: Context) : TimeSource {
+    private val appContext = context.applicationContext
+    override fun elapsedMs(): Long = SystemClock.elapsedRealtime()
+    override fun wallMs(): Long = System.currentTimeMillis()
+    override fun bootId(): String = TimerStore.currentBootId(appContext)
+}
+
 /**
  * Native timer record: the source of truth for an active countdown on Android.
  *
- * Timing is based on [SystemClock.elapsedRealtime] so it is immune to wall-clock
- * changes (NTP, manual set, timezone) and keeps advancing through suspend.
+ * Timing is based on elapsed-realtime so it is immune to wall-clock changes
+ * (NTP, manual set, timezone) and keeps advancing through suspend.
  *
  * `bootId` guards the elapsed deadline: an elapsed timestamp is only meaningful
  * within the boot that produced it. Across a reboot the record is re-derived from
  * `wallDeadlineMs`, which is the same wall-clock semantics the app shipped before.
  */
-class TimerStore(context: Context) {
+class TimerStore(
+    private val storage: TimerStorage,
+    private val time: TimeSource,
+) {
 
-    private val appContext: Context = context.applicationContext
-    private val prefs: SharedPreferences =
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        SharedPrefsStorage(
+            context.applicationContext.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE,
+            ),
+        ),
+        AndroidTimeSource(context.applicationContext),
+    )
 
     companion object {
         const val SCHEMA_VERSION = 1
-        private const val PREFS_NAME = "dot_matrix_native_timer"
+        const val PREFS_NAME = "dot_matrix_native_timer"
         private const val K_SCHEMA = "schema"
         private const val K_ACTIVE = "active"
         private const val K_DURATION = "duration_ms"
@@ -70,47 +126,38 @@ class TimerStore(context: Context) {
     }
 
     fun read(): Record? {
-        if (!prefs.getBoolean(K_ACTIVE, false)) return null
+        if (!storage.bool(K_ACTIVE, false)) return null
         return Record(
-            durationMs = prefs.getLong(K_DURATION, 0L),
-            total = prefs.getInt(K_TOTAL, 0),
-            deadlineElapsedMs = prefs.getLong(K_DEADLINE_ELAPSED, 0L),
-            bootId = prefs.getString(K_BOOT_ID, "") ?: "",
-            wallDeadlineMs = prefs.getLong(K_WALL_DEADLINE, 0L),
-            generation = prefs.getLong(K_GENERATION, 0L),
+            durationMs = storage.long(K_DURATION, 0L),
+            total = storage.int(K_TOTAL, 0),
+            deadlineElapsedMs = storage.long(K_DEADLINE_ELAPSED, 0L),
+            bootId = storage.text(K_BOOT_ID) ?: "",
+            wallDeadlineMs = storage.long(K_WALL_DEADLINE, 0L),
+            generation = storage.long(K_GENERATION, 0L),
         )
     }
 
     /**
-     * Start (or replace) the active timer. Written atomically in one `commit()`
-     * before the caller schedules the alarm, so a crash can never leave an alarm
-     * pointing at a record that was never persisted.
+     * Start (or replace) the active timer. Persisted atomically before the caller
+     * schedules the alarm, so a crash can never leave an alarm pointing at a
+     * record that was never written.
      *
      * [remainingMs] defaults to the full [durationMs]; it is shorter when a
      * pre-upgrade timer is adopted mid-flight.
      */
     fun start(durationMs: Long, total: Int, remainingMs: Long = durationMs): Record {
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val nowWall = System.currentTimeMillis()
-        val generation = prefs.getLong(K_GENERATION, 0L) + 1L
+        val nowElapsed = time.elapsedMs()
+        val nowWall = time.wallMs()
+        val generation = storage.long(K_GENERATION, 0L) + 1L
         val record = Record(
             durationMs = durationMs,
             total = total,
             deadlineElapsedMs = nowElapsed + remainingMs,
-            bootId = currentBootId(appContext),
+            bootId = time.bootId(),
             wallDeadlineMs = nowWall + remainingMs,
             generation = generation,
         )
-        prefs.edit()
-            .putInt(K_SCHEMA, SCHEMA_VERSION)
-            .putBoolean(K_ACTIVE, true)
-            .putLong(K_DURATION, record.durationMs)
-            .putInt(K_TOTAL, record.total)
-            .putLong(K_DEADLINE_ELAPSED, record.deadlineElapsedMs)
-            .putString(K_BOOT_ID, record.bootId)
-            .putLong(K_WALL_DEADLINE, record.wallDeadlineMs)
-            .putLong(K_GENERATION, record.generation)
-            .commit()
+        write(record)
         return record
     }
 
@@ -119,54 +166,55 @@ class TimerStore(context: Context) {
      *
      * - Same boot: the elapsed deadline is authoritative.
      * - New boot: re-derive from `wallDeadlineMs` and rewrite the elapsed deadline
-     *   for this boot. Returns the migrated record, or null if already expired.
+     *   for this boot. Returns null (and clears) if the timer expired while down.
      */
     fun reconcile(): Record? {
         val record = read() ?: return null
-        val bootId = currentBootId(appContext)
+        val bootId = time.bootId()
         if (record.bootId == bootId) return record
 
-        val nowWall = System.currentTimeMillis()
-        val remaining = record.wallDeadlineMs - nowWall
+        val remaining = record.wallDeadlineMs - time.wallMs()
         if (remaining <= 0L) {
             clear()
             return null
         }
         val migrated = record.copy(
-            deadlineElapsedMs = SystemClock.elapsedRealtime() + remaining,
+            deadlineElapsedMs = time.elapsedMs() + remaining,
             bootId = bootId,
         )
-        writeDeadline(migrated)
+        write(migrated)
         return migrated
     }
 
-    private fun writeDeadline(record: Record) {
-        prefs.edit()
-            .putInt(K_SCHEMA, SCHEMA_VERSION)
-            .putBoolean(K_ACTIVE, true)
-            .putLong(K_DURATION, record.durationMs)
-            .putInt(K_TOTAL, record.total)
-            .putLong(K_DEADLINE_ELAPSED, record.deadlineElapsedMs)
-            .putString(K_BOOT_ID, record.bootId)
-            .putLong(K_WALL_DEADLINE, record.wallDeadlineMs)
-            .putLong(K_GENERATION, record.generation)
-            .commit()
+    private fun write(record: Record) {
+        storage.write(
+            mapOf(
+                K_SCHEMA to SCHEMA_VERSION,
+                K_ACTIVE to true,
+                K_DURATION to record.durationMs,
+                K_TOTAL to record.total,
+                K_DEADLINE_ELAPSED to record.deadlineElapsedMs,
+                K_BOOT_ID to record.bootId,
+                K_WALL_DEADLINE to record.wallDeadlineMs,
+                K_GENERATION to record.generation,
+            ),
+        )
     }
 
     fun clear() {
-        prefs.edit()
-            .putBoolean(K_ACTIVE, false)
-            .remove(K_DURATION)
-            .remove(K_TOTAL)
-            .remove(K_DEADLINE_ELAPSED)
-            .remove(K_BOOT_ID)
-            .remove(K_WALL_DEADLINE)
-            .commit()
+        storage.write(
+            mapOf(
+                K_ACTIVE to false,
+                K_DURATION to null,
+                K_TOTAL to null,
+                K_DEADLINE_ELAPSED to null,
+                K_BOOT_ID to null,
+                K_WALL_DEADLINE to null,
+            ),
+        )
     }
 
-    /** Wall-clock deadline for display (notification chronometer) purposes only. */
-    fun displayEndWallMs(record: Record): Long {
-        val remaining = record.remainingMs(SystemClock.elapsedRealtime())
-        return System.currentTimeMillis() + remaining
-    }
+    /** Wall deadline for display (notification chronometer) only. */
+    fun displayEndWallMs(record: Record): Long =
+        time.wallMs() + record.remainingMs(time.elapsedMs())
 }
