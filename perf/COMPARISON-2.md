@@ -42,7 +42,7 @@ stops rebuilding to animate it.
 | S8 observed refresh rate | `fps=60.0` | `fps=60.0` |
 | S9 reboot restore | n/a | `BootReceiver` + `TimerStore.reconcile()` |
 | S10 legacy migration | n/a | `_migrateLegacyTimer` adoption path |
-| S11 stale alarm after cancel | n/a | generation-checked (see below) |
+| S11 stale alarm after cancel | n/a | **0** "Timer finished" notifications after the original deadline |
 
 S6–S8 are unchanged by design. The timing work changes *which clock* decides
 completion, not how much work the device does while it waits.
@@ -132,6 +132,8 @@ grep -c "Paint()\|MaskFilter.blur"` → **0**.
 - `Paint()`/`MaskFilter.blur` inside `paint()` — 0
 - Emulator smoke on the stripped build: launch, 1-min run, done glow, done dim,
   0 crashes, 0 `PERF` lines in logcat
+- S11 runtime check: start → hold-to-cancel → wait past the original deadline →
+  **0** "Timer finished" notifications, 0 crashes
 
 ## Known limitations (honest list)
 
