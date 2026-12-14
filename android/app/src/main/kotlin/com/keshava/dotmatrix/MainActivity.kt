@@ -33,18 +33,11 @@ class MainActivity : FlutterActivity() {
         /** Live channel to the Dart isolate, if the engine is alive. */
         @Volatile
         var engineChannel: MethodChannel? = null
-
-        // Temporary perf instrumentation; stripped before release (Phase 6).
-        private const val PERF = true
-        fun perfK(tag: String) {
-            if (PERF) android.util.Log.d("PERF_K", tag)
-        }
     }
 
     private lateinit var timerStore: TimerStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        perfK("onCreate")
         super.onCreate(savedInstanceState)
         timerStore = TimerStore(this)
         // Prepare both chimes off the main thread at startup so the first
@@ -56,7 +49,6 @@ class MainActivity : FlutterActivity() {
         try {
             val attrs = window.attributes
             attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            perfK("windowAttrs")
             window.attributes = attrs
         } catch (_: Exception) {
         }
@@ -170,7 +162,6 @@ class MainActivity : FlutterActivity() {
                             } else {
                                 attrs.preferredRefreshRate = 0f
                             }
-                            perfK("windowAttrs")
                             window.attributes = attrs
                         } catch (_: Exception) {
                             // Best effort; ignore unsupported cases.
@@ -196,7 +187,6 @@ class MainActivity : FlutterActivity() {
                             try {
                                 val attrs = window.attributes
                                 attrs.screenBrightness = desired
-                                perfK("windowAttrs")
                                 window.attributes = attrs
                                 // Record only on success so a failed update is retried later.
                                 appliedBrightness = desired

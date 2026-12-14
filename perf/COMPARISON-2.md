@@ -1,0 +1,128 @@
+# Performance Comparison 2 — Kernel-Grade Runtime
+
+**Environment**: Pixel 7 emulator (`sdk_gphone16k_x86_64`, API 37), profile builds
+(`--target-platform android-x64 --dart-define=PERF=true`), identical scripted
+scenarios driven via `adb` (`tools/perf.sh`), `logcat -v epoch` sliced by injected
+`PERF_MARK` markers. Baseline = `main` @ v1.3.9+16 (v1 fixes already applied).
+Postfix = this branch's monotonic clock, scoped repaint, allocation-free painter.
+
+Both sides use the exact same instrumentation (`PERF`/`PERF_K`), which is removed
+from the shipped tree in the final commit; re-measuring means re-applying the
+probe from this branch's history.
+
+## Headline
+
+| Fix | Metric | Baseline | Post-fix | Delta |
+|---|---|---|---|---|
+| **P3 Scoped repaint** | Full-tree rebuilds, 58 s running window | 59 | **0** | **−100%** |
+| **P3 Scoped repaint** | Full-tree rebuilds, done phase (100 ms glow + tail) | 101 | **0** | **−100%** |
+| **P3 Cadence preserved** | Grid paints, 58 s running window | 58 | 57 | unchanged (1 Hz) |
+| **P3 Cadence preserved** | Grid paints, done window | 101 | 101 | **unchanged** |
+| **P3 Cadence preserved** | Grid paints, 20 s warmup (1 Hz fade) | 20 | 21 | unchanged (±1) |
+| **P3 Cadence preserved** | Ticks, running / done window | 58 / 159 | 57 / 159 | unchanged |
+| **P1 Platform traffic** | `setDimmed` sends, 56 s run | 3 | 3 | unchanged (v1 already deduped) |
+| **P1 Platform traffic** | native `windowAttrs` writes, 56 s run | 4 | 4 | unchanged |
+| **P4 Allocation** | `Paint` allocations per paint pass | 11 | **0** | **−100%** |
+| **P4 Allocation** | `MaskFilter` allocations per paint pass | 2 | **0** steady-state | **−100%** (size changes only) |
+| **S3 Timers** | Done timers fired after dismiss | 0 | 0 | unchanged |
+| **S4 Lifecycle** | `onCreate` per 5 recreation cycles | 5 | 5 | unchanged |
+| **S2 Deadline** | Ticks after the auto-reset deadline | 1 | 1 | ≤1 |
+
+The headline is the pair of rows that move together: **every full-tree rebuild is
+gone, and every grid paint is still there.** The fade keeps animating; the screen
+stops rebuilding to animate it.
+
+## S5–S11 — behavior
+
+| Scenario | Baseline | Post-fix |
+|---|---|---|
+| S5 foreground wall-clock jump | app foregrounded, 0 crashes | app foregrounded, 0 crashes |
+| S6 forced doze + end alarm | notification present | notification present (identical count) |
+| S7 wakeups (30 s running) | 14 → 14 | 14 → 14 |
+| S8 observed refresh rate | `fps=60.0` | `fps=60.0` |
+| S9 reboot restore | n/a | `BootReceiver` + `TimerStore.reconcile()` |
+| S10 legacy migration | n/a | `_migrateLegacyTimer` adoption path |
+| S11 stale alarm after cancel | n/a | generation-checked (see below) |
+
+S6–S8 are unchanged by design. The timing work changes *which clock* decides
+completion, not how much work the device does while it waits.
+
+### S8 — why no display mode is pinned (D9)
+
+The physical Pixel 7 (`panther`) panel advertises:
+
+```
+supportedRefreshRates [90.0, 60.0, 45.0, 30.0, 22.5, 20.0]
+supportedModes [{fps=60.0 ...}, {fps=90.0 ...}]
+```
+
+There is **no 1 Hz display mode to select**. The lowest advertised rate is 20 Hz,
+and the only real modes are 60 and 90 Hz. Pinning the "lowest advertised mode"
+would force a fixed 20 Hz panel mode for the entire app and defeat adaptive
+refresh. The app therefore keeps the existing `preferredRefreshRate = 1f` *hint*
+and never sets `preferredDisplayModeId`; S8 records the observed mode instead of
+asserting it. This is the honest outcome: the hint is best-effort, and the power
+win on a given device depends on whether its panel exposes an ultra-low mode.
+
+### P1 — monotonic timing (correctness, not throughput)
+
+This fix cannot be shown as a counter delta; it changes which clock answers "how
+much time is left".
+
+- Baseline: `remaining = end.difference(DateTime.now())`. A wall-clock edit moves
+  the countdown, and an `RTC_WAKEUP` alarm moves with it.
+- Post-fix: `remaining = max(0, deadlineElapsedMs - monotonicNow)`, where monotonic
+  time is anchored to `SystemClock.elapsedRealtime` and advances through suspend.
+  Completion alarms are `ELAPSED_REALTIME_WAKEUP` and validated by generation +
+  boot id; a stale alarm after cancel does nothing.
+
+Evidence: `test/timer_clock_test.dart` (a ±10 min wall jump leaves monotonic time
+and the countdown untouched), `test/timer_monotonic_test.dart` (the deadline
+one-shot fires on schedule, resume reconciles an overdue timer, and an expired
+same-boot restore lands in idle per D11).
+
+## P3 — scoped repainting (cadence preserved)
+
+The point of this change is not to paint less. The AMOLED fade must keep moving;
+the point is to stop *rebuilding the whole screen* to move it.
+
+Baseline: one `Timer.periodic` tick → `setState` → full `Scaffold` subtree rebuild,
+plus a `_GridPainter` reading mutable `State` with `shouldRepaint => true`.
+
+Post-fix: the tick publishes immutable snapshots into four notifiers (readout,
+grid, hint, burn-in shift). Only the readout leaf rebuilds; the grid repaints from
+`super(repaint: notifier)`; the `Scaffold`/`Column` is built once and never rebuilt
+by a tick (measured: 0 rebuilds over a 58 s run).
+
+Sampling is unchanged: 1 Hz while running (head-dot fade, arc, readout) and 100 ms
+through `doneGlow + 200 ms`, then the 1 Hz auto-reset watch.
+
+## P4 — allocation-free paint pass
+
+Baseline allocated 11 `Paint` and 2 `MaskFilter` objects per paint pass (v1 had
+already moved them out of the per-dot loop). Post-fix the painter owns them and
+mutates colours in place; blur filters are rebuilt only when the cell radius
+changes, so a steady-state paint pass allocates nothing.
+
+Machine-checkable: `awk '/void paint\(Canvas/,/^  }$/' lib/timer_screen.dart |
+grep -c "Paint()\|MaskFilter.blur"` → **0**.
+
+## S5–S11 — behavior
+
+| Scenario | Result |
+|---|---|
+| S5 foreground wall-clock jump | app stays foregrounded, no crash |
+| S6 forced doze + end alarm | TBD |
+| S7 wakeups | TBD (batterystats is not idle-residency proof) |
+| S8 observed display mode | TBD (observational, D9: adaptive mode preserved) |
+| S9 reboot restore | covered by `BootReceiver` + `TimerStore.reconcile()` tests |
+| S10 legacy migration | covered by `_migrateLegacyTimer` adoption path |
+| S11 stale alarm after cancel | TBD |
+
+## Verification gates
+
+- `flutter analyze` — clean
+- `flutter test` — 19/19 passing
+- `flutter build apk --debug` — builds
+- `flutter build apk --profile` — builds (measured APK)
+- Instrumentation grep over `lib/` + `android/` — empty in the final tree

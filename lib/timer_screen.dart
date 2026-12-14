@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'burn_in_policy.dart';
-import 'perf_probe.dart';
 import 'timer_clock.dart';
 
 const int cols = 6;
@@ -478,7 +477,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
   }
 
   void _onTick() {
-    perf('tick');
     if (end == null && !isEnding && preview == 0) {
       _stopUiTimer();
       return;
@@ -530,7 +528,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     _doneDimTimer = Timer(
       _burnConfig.doneGlow,
       () {
-        perf('doneTimerFired');
         if (!mounted || !isEnding) return;
         _applyBurnInState();
       },
@@ -538,7 +535,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     _doneSleepTimer = Timer(
       _burnConfig.doneSleep,
       () {
-        perf('doneTimerFired');
         if (!mounted || !isEnding) return;
         _setKeepScreenOn(false);
       },
@@ -817,7 +813,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     if (_hasBrightnessRequest && level == _lastBrightnessRequest) return;
     _lastBrightnessRequest = level;
     _hasBrightnessRequest = true;
-    perf('setDimmed');
     try {
       if (level == null) {
         await _screenChannel.invokeMethod('setDimmed', {'on': false});
@@ -921,7 +916,6 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
   @override
   @override
   Widget build(BuildContext context) {
-    perf('rebuild');
     return Scaffold(
       backgroundColor: Colors.black,
       body: Listener(
@@ -1190,8 +1184,6 @@ class _GridPainter extends CustomPainter {
 
   @override
   void paint(Canvas c, Size s) {
-    perf('paint');
-    perf('gridRect', '${s.width},${s.height}');
     final v = snapshot.value;
     final burnIn = v.burn;
     final cell = s.width / cols;
