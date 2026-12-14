@@ -14,8 +14,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-const _watchClasses = <String>{};
-
 Future<void> main(List<String> args) async {
   if (args.length < 2) {
     stderr.writeln('usage: alloc_probe.dart <vm-service-uri> <window-seconds>');
