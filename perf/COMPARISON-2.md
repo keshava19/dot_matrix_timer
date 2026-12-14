@@ -27,6 +27,7 @@ probe from this branch's history.
 | **S3 Timers** | Done timers fired after dismiss | 0 | 0 | unchanged |
 | **S4 Lifecycle** | `onCreate` per 5 recreation cycles | 5 | 5 | unchanged |
 | **S2 Deadline** | Ticks after the auto-reset deadline | 1 | 1 | ≤1 |
+| **P5 First chime** | Main-thread CPU across first play (median of 5) | 190 ms | **160 ms** | **−30 ms** |
 
 The headline is the pair of rows that move together: **every full-tree rebuild is
 gone, and every grid paint is still there.** The fade keeps animating; the screen
@@ -37,12 +38,69 @@ stops rebuilding to animate it.
 | Scenario | Baseline | Post-fix |
 |---|---|---|
 | S5 foreground wall-clock jump | app foregrounded, 0 crashes | app foregrounded, 0 crashes |
+| S5 **background** wall-clock jump | not run | **+40 min while backgrounded → 0 notifications, countdown unaffected (27:44 after resume)** |
 | S6 forced doze + end alarm | notification present | notification present (identical count) |
 | S7 wakeups (30 s running) | 14 → 14 | 14 → 14 |
 | S8 observed refresh rate | `fps=60.0` | `fps=60.0` |
-| S9 reboot restore | n/a | `BootReceiver` + `TimerStore.reconcile()` |
-| S10 legacy migration | n/a | `_migrateLegacyTimer` adoption path |
+| S9 reboot restore | not run | **`boot_id bc:5 → bc:6`, deadline re-derived from wall fallback, `ELAPSED_WAKEUP` alarm rescheduled, UI restored at 27:05** |
+| S10 legacy migration | not run | **legacy `timer_end_ms` adopted exactly, legacy keys cleared** |
 | S11 stale alarm after cancel | n/a | **0** "Timer finished" notifications after the original deadline |
+
+### S5 background clock jump
+
+A 28-minute timer was started, the app was backgrounded, and the system clock
+was jumped **+40 minutes** (`date -s`, root). With wall-clock logic the timer
+would have expired instantly and fired the alarm. Result:
+
+```
+'Timer finished' notifications: 0
+native record still active:     1
+UI after resume:                27:44
+```
+
+### S9 reboot restore
+
+A 28-minute timer was running, then `adb reboot`:
+
+```
+before:  boot_id=bc:5  deadline_elapsed=1787693
+after:   boot_id=bc:6  deadline_elapsed=1666665   (re-derived from wall)
+alarm:   ELAPSED_WAKEUP whenElapsed=1666665  ->  EndNotificationReceiver
+UI:      27:05 remaining, 28 dots
+```
+
+The `BootReceiver` did the reconcile before the app was launched.
+
+### S10 legacy migration
+
+A `FlutterSharedPreferences.xml` file was seeded with `flutter.timer_active`,
+`flutter.timer_end_ms` (now + 60 s) and `flutter.timer_total = 1`, and the native
+record was deleted. On launch:
+
+```
+native:  active=true total=1 duration_ms=60000
+         wall_deadline_ms=1797240413001   (equals the seeded end, +1 ms rounding)
+legacy:  <map />                          (keys cleared)
+UI:      00:54 remaining, one head dot
+```
+
+### P5 first chime — main-thread CPU
+
+`dumpsys gfxinfo` reports **0 frames** for this app on the emulator (Flutter draws
+to its own surface, which the HWUI stats do not observe), so the gate was
+measured directly instead: the main thread's `utime+stime` from
+`/proc/<pid>/stat` across the tap that triggers the first chime
+(`tools/chime_cpu.sh`, 5 trials each, same emulator, clean baseline built from
+`main` @ `128b3b2` with no instrumentation).
+
+| Build | Trials (ms) | Median |
+|---|---|---|
+| Baseline (sync `prepare()` on first play) | 190, 190, 180, 200, 180 | **190** |
+| Post-fix (`prepareAsync` on a HandlerThread) | 160, 160, 150, 170, 160 | **160** |
+
+The two ranges do not overlap (max post-fix 170 < min baseline 180). The ~30 ms
+gap is the synchronous `MediaPlayer.prepare()` that no longer runs on the main
+thread.
 
 S6–S8 are unchanged by design. The timing work changes *which clock* decides
 completion, not how much work the device does while it waits.
@@ -123,6 +181,7 @@ grep -c "Paint()\|MaskFilter.blur"` → **0**.
 
 - `flutter analyze` — clean
 - `flutter test` — 19/19 passing
+- `:app:testDebugUnitTest` — **14/14 passing** (`TimerStoreTest` 8, `AlarmGateTest` 6)
 - `flutter build apk --debug` — builds
 - `flutter build apk --profile` — builds (measured APK, and re-verified after the strip)
 - `:app:compileReleaseKotlin` + `:app:minifyReleaseWithR8` — pass (release APK packaging
@@ -132,8 +191,27 @@ grep -c "Paint()\|MaskFilter.blur"` → **0**.
 - `Paint()`/`MaskFilter.blur` inside `paint()` — 0
 - Emulator smoke on the stripped build: launch, 1-min run, done glow, done dim,
   0 crashes, 0 `PERF` lines in logcat
-- S11 runtime check: start → hold-to-cancel → wait past the original deadline →
-  **0** "Timer finished" notifications, 0 crashes
+- S5 background clock jump, S9 reboot restore, S10 legacy migration, S11 stale
+  alarm — all run and recorded above (API 35 rootable AVD; the API 37 Play image
+  cannot `adb root`)
+
+### Native tests
+
+`android/app/src/test/kotlin/com/keshava/dotmatrix/TimerStoreTest.kt` runs on the
+JVM against injected `TimerStorage` + `TimeSource` fakes, so no Robolectric or
+device is needed. Coverage:
+
+| Test | Behaviour |
+|---|---|
+| `start persists a record with an elapsed deadline` | deadline = now + duration |
+| `start adopts a partially elapsed timer via remainingMs` | migration keeps the original duration |
+| `every start bumps the generation` | basis for stale-alarm rejection |
+| `reconcile on the same boot keeps the elapsed deadline` | no wall involvement |
+| `reconcile after a reboot re-derives from the wall fallback` | boot id change |
+| `reconcile after a reboot clears a timer that expired while down` | D11 |
+| `clear removes every field` | reset |
+| `display end tracks the current wall clock but remaining stays elapsed-based` | chronometer |
+| `AlarmGateTest` ×6 | stale generation, stale boot, early → reschedule, due → deliver, missing extras |
 
 ## Known limitations (honest list)
 

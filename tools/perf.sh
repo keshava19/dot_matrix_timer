@@ -204,24 +204,34 @@ scenario_s4() {
     >"$out/S4.summary"
 }
 
-# S5: wall-clock jump mid-run, foreground. Behavioral/observational only: with
-# the monotonic model the countdown must not move, and no crash may occur.
+# S5: wall-clock jump, foreground and background. Setting the clock needs
+# `adb root`; on a Play-store image the calls silently fail and only the
+# foreground/no-crash half is meaningful.
 scenario_s5() {
-  local out=$1
+  local out=$1 host_epoch
+  host_epoch=$(date +%s)
+
+  # Foreground: a jump must not crash or background the app.
   launch_fresh
   adb shell input tap "$DOT1_X" "$DOT1_Y"; sleep 2
-  local before after
-  before=$(adb shell dumpsys activity activities 2>/dev/null | grep -c "$PKG" || true)
-  # Best effort: emulator images may refuse `date -s` without root.
-  adb shell date -s "$(date -d '+10 minutes' '+%m%d%H%M%Y.%S')" >/dev/null 2>&1 || true
+  adb shell date -s "@$((host_epoch + 600))" >/dev/null 2>&1 || true
   sleep 3
-  adb shell screencap -p >"$out/S5.after-jump.png" 2>/dev/null
-  after=$(adb shell dumpsys activity activities 2>/dev/null | grep -c "$PKG" || true)
   {
-    echo "S5.clockJumpForeground=recorded"
-    echo "S5.appStillForeground=$after"
-    echo "S5.crash=$(adb shell dumpsys dropbox 2>/dev/null | grep -c "$PKG" || true)"
+    echo "S5.foreground.appForeground=$(adb shell dumpsys window 2>/dev/null | grep -c "mCurrentFocus.*$PKG")"
+    echo "S5.foreground.crash=$(adb shell dumpsys dropbox 2>/dev/null | grep -c "$PKG")"
   } >"$out/S5.summary"
+  adb shell date -s "@$(date +%s)" >/dev/null 2>&1 || true
+
+  # Background: a +40 min jump must not expire a running timer.
+  launch_fresh
+  adb shell input tap 540 960; sleep 2
+  adb shell input keyevent KEYCODE_HOME; sleep 2
+  adb shell date -s "@$((host_epoch + 2400))" >/dev/null 2>&1 || true
+  sleep 5
+  echo "S5.background.finishedNotifications=$(adb shell dumpsys notification --noredact 2>/dev/null | grep -c 'Timer finished')" >>"$out/S5.summary"
+  adb shell date -s "@$(date +%s)" >/dev/null 2>&1 || true
+  adb shell am start -n "$ACT" >/dev/null 2>&1; sleep 3
+  adb shell screencap -p >"$out/S5.background.png" 2>/dev/null
   adb shell input tap 540 1200 >/dev/null 2>&1; sleep 1
 }
 
