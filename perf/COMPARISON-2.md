@@ -124,5 +124,31 @@ grep -c "Paint()\|MaskFilter.blur"` → **0**.
 - `flutter analyze` — clean
 - `flutter test` — 19/19 passing
 - `flutter build apk --debug` — builds
-- `flutter build apk --profile` — builds (measured APK)
-- Instrumentation grep over `lib/` + `android/` — empty in the final tree
+- `flutter build apk --profile` — builds (measured APK, and re-verified after the strip)
+- `:app:compileReleaseKotlin` + `:app:minifyReleaseWithR8` — pass (release APK packaging
+  needs the CI signing key; `BootReceiver`/`EndNotificationReceiver` survive R8)
+- Instrumentation grep over tracked `lib/` + `android/` — empty
+- `PERF,` string search inside `app-profile.apk` — absent
+- `Paint()`/`MaskFilter.blur` inside `paint()` — 0
+- Emulator smoke on the stripped build: launch, 1-min run, done glow, done dim,
+  0 crashes, 0 `PERF` lines in logcat
+
+## Known limitations (honest list)
+
+- **Reboot fallback uses wall time.** After a reboot the elapsed clock is gone, so
+  the deadline is re-derived from the persisted wall deadline. A clock change that
+  happens while the device is off cannot be corrected. The boot receiver also waits
+  for first unlock because the record uses credential-protected storage.
+- **Inexact alarms can be delayed.** Without exact-alarm access the app falls back to
+  `set()`; Doze and battery policy may delay delivery.
+- **The refresh-rate hint is best-effort (D9).** See S8 above: the physical Pixel 7
+  exposes 20/22.5/30/45/60/90 Hz and no 1 Hz mode, so no power win is guaranteed on
+  a given panel.
+- **Notification chronometer can drift.** Its wall deadline is refreshed on resume;
+  between refreshes a wall-clock change only affects the displayed countdown, never
+  completion.
+- **On-device smoke is manual for this build.** The physical Pixel 7 already has
+  release-signed v1.3.8 installed, so a locally debug-signed APK cannot update it
+  (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, failed safely). Verifying on that device
+  means uninstalling the existing app or installing a CI release build.
+
