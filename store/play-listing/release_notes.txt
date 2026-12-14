@@ -1,1 +1,1 @@
-Dot Matrix v1.3.9+16: Improved performance and reliability, with smoother timer completion behavior and reduced unnecessary background work. Fixed cleanup issues when dismissing a finished timer.
+Dot Matrix v1.3.10+17: The countdown now keeps its true duration even if your phone's clock changes or updates automatically, and an unfinished timer is restored after a restart. Completion alarms are more dependable, the AMOLED burn-in fade is unchanged, and the first start/end chime no longer briefly stalls the screen.

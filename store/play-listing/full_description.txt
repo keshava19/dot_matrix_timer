@@ -5,7 +5,8 @@ Dot Matrix is a single-screen countdown timer designed for AMOLED displays.
 • Hold anywhere for 0.7 s to cancel.
 • Completion: an eased 8 s flash, two chimes, then a calm 60 s "done" state (tap to dismiss).
 • AMOLED-friendly: true black, burn-in reduction with dynamic brightness, unlit dots fading to black, pixel shifting, sleep after completion.
-• Background-aware: persisted timer restoration, ongoing notification countdown, completion alarm.
+• Accurate timing: the countdown keeps its true duration through automatic or manual clock changes, timezone changes, and screen-off sleep. An unfinished timer is restored after a restart.
+• Background-aware: ongoing notification countdown and a completion alarm that fires while the app is backgrounded or the screen is off.
 • Android timer chimes and volume keys use the alarm volume setting.
 • Android keeps the screen awake while active; brightness restores on pause and completion notifications reopen the app when tapped.
 • No ads, no accounts, no data collection. Timer state stays on your device.
