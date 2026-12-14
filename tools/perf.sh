@@ -75,8 +75,15 @@ reset_app() {
 
 launch_fresh() {
   reset_app
-  adb shell am start -W -n "$ACT" >/dev/null 2>&1
-  sleep 3
+  # Never use `am start -W`: it blocks until the activity reports drawn, which
+  # can hang behind a permission dialog. Poll for focus instead.
+  timeout 20 adb shell am start -n "$ACT" >/dev/null 2>&1 || true
+  local i
+  for ((i = 0; i < 20; i++)); do
+    adb shell dumpsys window 2>/dev/null | grep -q "mCurrentFocus.*$PKG" && break
+    sleep 0.5
+  done
+  sleep 2
 }
 
 # Fails the run loudly if a tap did not actually start a timer.
@@ -100,7 +107,7 @@ c() { grep -c "$1" 2>/dev/null || true; }
 
 # --- scenarios ---------------------------------------------------------------
 
-# S1: warmup (0-20s) + ambient (20-35s) platform traffic on a 1-min timer.
+# S1: warmup (0-20s) + ambient (20-40s) platform traffic on a 1-min timer.
 scenario_s1() {
   local out=$1
   launch_fresh
@@ -108,9 +115,11 @@ scenario_s1() {
   mark S1_START
   adb shell input tap "$DOT1_X" "$DOT1_Y"; sleep 2
   assert_running "$out/S1.log"
-  mark S1_T20; sleep 20
-  mark S1_T40; sleep 20
-  mark S1_T56; sleep 16
+  sleep 18
+  mark S1_T20
+  sleep 20
+  mark S1_T40
+  sleep 16
   mark S1_END
   stop_log
   local w a
@@ -122,6 +131,7 @@ scenario_s1() {
     echo "S1.warmup.paint=$(printf '%s' "$w" | c 'PERF,paint')"
     echo "S1.ambient.setDimmed=$(printf '%s' "$a" | c 'PERF,setDimmed')"
     echo "S1.ambient.windowAttrs=$(printf '%s' "$a" | c 'PERF_K.*windowAttrs')"
+    echo "S1.ambient.paint=$(printf '%s' "$a" | c 'PERF,paint')"
     echo "S1.total.setDimmed=$(slice "$out/S1.log" S1_START S1_END | c 'PERF,setDimmed')"
   } >"$out/S1.summary"
 }
@@ -137,7 +147,7 @@ scenario_s2() {
   adb shell input tap "$DOT1_X" "$DOT1_Y"; sleep 2
   assert_running "$out/S2.log"
   mark S2_RUN
-  sleep 59
+  sleep 58
   mark S2_DONE
   sleep 68
   mark S2_DEADLINE
@@ -186,7 +196,7 @@ scenario_s4() {
   local i
   for ((i=0; i<cycles; i++)); do
     adb shell am force-stop "$PKG" >/dev/null 2>&1; sleep 1
-    adb shell am start -W -n "$ACT" >/dev/null 2>&1; sleep 2
+    timeout 20 adb shell am start -n "$ACT" >/dev/null 2>&1 || true; sleep 2
   done
   mark S4_END
   stop_log
@@ -276,7 +286,7 @@ scenario_s9() {
     sleep 2
   done
   sleep 5
-  adb shell am start -W -n "$ACT" >/dev/null 2>&1; sleep 4
+  timeout 20 adb shell am start -n "$ACT" >/dev/null 2>&1 || true; sleep 4
   adb shell screencap -p >"$out/S9.after-reboot.png" 2>/dev/null
   echo "S9.afterRebootScreenshot=$out/S9.after-reboot.png" >"$out/S9.summary"
 }
