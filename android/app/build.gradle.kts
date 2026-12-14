@@ -81,6 +81,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // JVM unit tests for the native timer record and alarm gate.
+    testImplementation("junit:junit:4.13.2")
+}
+
 flutter {
     source = "../.."
 }

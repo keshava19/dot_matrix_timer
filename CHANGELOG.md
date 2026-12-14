@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.10 - 2026-12-14
+
+### Fixed
+- Android countdown timing is now based on `SystemClock.elapsedRealtime` instead of wall time, so the timer keeps its true duration across NTP syncs, manual clock changes, timezone changes, suspend/Doze, and app backgrounding.
+- Completion alarms use `ELAPSED_REALTIME_WAKEUP` and are validated against a persisted generation and boot identity; stale alarms from a cancelled timer no longer notify.
+- Timers survive a reboot: a `BOOT_COMPLETED` receiver re-derives the deadline from the persisted wall-clock fallback and reschedules the alarm.
+- Timer completion has a single idempotent path shared by the tick, an exact deadline one-shot, and the alarm hand-off, so sound and notifications can never double-fire.
+- Start/end chimes are prepared asynchronously on a dedicated audio thread; the first sound no longer blocks the main thread, and a chime queued during preparation is discarded if the timer is reset.
+
+### Changed
+- Repaints are scoped: the countdown readout, dot grid, hint line, and burn-in shift each have their own listenable, so a 1 Hz tick no longer rebuilds the whole screen.
+- The dot-grid painter takes an immutable snapshot and repaints from a listenable instead of reading mutable `State`; `shouldRepaint` is now honest.
+- The dot-grid painter owns its `Paint`/`MaskFilter` instances; a paint pass allocates nothing.
+
+### Preserved
+- The AMOLED burn-in behavior is unchanged and still sampled every second: head-dot fading, unlit fade, brightness steps, and the eight-position pixel shift all advance at their original cadence.
+- The done phase still animates at 10 Hz through the glow/fade window and then settles to the 1 Hz auto-reset watch.
+
+### Tests
+- Added `timer_clock_test.dart` (monotonic clock, wall-clock-jump immunity), `timer_monotonic_test.dart` (deadline accuracy, resume reconciliation, D11 idle restore, scoped repaint), and burn-in fade/equality assertions.
+- `flutter analyze` clean; all 19 Flutter tests pass.
+
+### Release
+- Version bump to 1.3.10+17.
+
 ## 1.3.9 - 2026-12-01
 
 ### Fixed

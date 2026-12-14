@@ -1,0 +1,12 @@
+phase=baseline
+S1.warmup.setDimmed=20
+S1.warmup.paint=20
+S1.ambient.setDimmed=15
+S1.ambient.windowAttrs=0
+S1.total.setDimmed=57
+S2.ticks=672
+S2.setStates=671
+S2.paints=18
+S2.ticksAfterAutoReset=0
+S3.doneTimerFired=1
+S4.onCreateCount=1064

@@ -1,0 +1,7 @@
+S1.warmup.setDimmed=0
+S1.warmup.windowAttrs=1
+S1.warmup.paint=20
+S1.ambient.setDimmed=3
+S1.ambient.windowAttrs=3
+S1.ambient.paint=21
+S1.total.setDimmed=3

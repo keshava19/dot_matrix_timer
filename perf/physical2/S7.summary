@@ -1,0 +1,3 @@
+S7.wakeups.before=1835
+S7.wakeups.after=1835
+S7.note=batterystats only; use Perfetto for CPU idle residency

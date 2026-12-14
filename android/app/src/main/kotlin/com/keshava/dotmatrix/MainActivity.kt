@@ -12,6 +12,9 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ActivityCompat
@@ -26,10 +29,20 @@ class MainActivity : FlutterActivity() {
     companion object {
         @Volatile
         var isForeground = false
+
+        /** Live channel to the Dart isolate, if the engine is alive. */
+        @Volatile
+        var engineChannel: MethodChannel? = null
     }
+
+    private lateinit var timerStore: TimerStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        timerStore = TimerStore(this)
+        // Prepare both chimes off the main thread at startup so the first
+        // timer start never stalls the UI.
+        ensureAudioThread()
         // Route hardware volume keys to the alarm stream.
         setVolumeControlStream(AudioManager.STREAM_ALARM)
         EndNotificationChannels.cleanupLegacy(this)
@@ -51,10 +64,25 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        startPlayer?.release()
-        startPlayer = null
-        endPlayer?.release()
-        endPlayer = null
+        engineChannel = null
+        val handler = audioHandler
+        if (handler != null) {
+            handler.post {
+                try {
+                    startPlayer?.release()
+                } catch (_: Exception) {
+                }
+                startPlayer = null
+                try {
+                    endPlayer?.release()
+                } catch (_: Exception) {
+                }
+                endPlayer = null
+            }
+        }
+        audioThread?.quitSafely()
+        audioThread = null
+        audioHandler = null
         super.onDestroy()
     }
 
@@ -65,12 +93,55 @@ class MainActivity : FlutterActivity() {
     private var startPlayer: MediaPlayer? = null
     private var endPlayer: MediaPlayer? = null
 
+    // All MediaPlayer work runs on one dedicated thread: prepareAsync is
+    // started there, play/stop are serialized there, and the main thread never
+    // blocks on audio I/O.
+    private var audioThread: HandlerThread? = null
+    private var audioHandler: Handler? = null
+    private var startReady = false
+    private var endReady = false
+
+    // A play request that arrives before its player is prepared. Latest wins,
+    // and it is dropped on reset/stop so a stale chime never fires.
+    @Volatile
+    private var pendingSfx: String? = null
+    private var fadeInFlight = false
+
+    private fun ensureAudioThread(): Handler {
+        audioHandler?.let { return it }
+        val thread = HandlerThread("dotmatrix-audio").apply { start() }
+        val handler = Handler(thread.looper)
+        audioThread = thread
+        audioHandler = handler
+        handler.post {
+            preparePlayerAsync("start.ogg") { p ->
+                startPlayer = p
+                startReady = p != null
+                if (startReady && pendingSfx == "start") {
+                    pendingSfx = null
+                    startPlayer?.let { play(it) }
+                }
+            }
+            preparePlayerAsync("end.ogg") { p ->
+                endPlayer = p
+                endReady = p != null
+                if (endReady && pendingSfx == "end") {
+                    pendingSfx = null
+                    endPlayer?.let { play(it) }
+                }
+            }
+        }
+        return handler
+    }
+
     // Tracks what the window actually shows; onCreate sets BRIGHTNESS_OVERRIDE_NONE.
     private var appliedBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        engineChannel = channel
+        channel
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setKeepScreenOn" -> {
@@ -154,6 +225,42 @@ class MainActivity : FlutterActivity() {
                     "cancelEndNotification" -> {
                         cancelEndNotification()
                         result.success(null)
+                    }
+                    "timerStart" -> {
+                        val durationMs = call.argument<Number>("durationMs")?.toLong() ?: 0L
+                        val total = call.argument<Int>("total") ?: 0
+                        val remainingMs =
+                            call.argument<Number>("remainingMs")?.toLong() ?: durationMs
+                        if (durationMs <= 0L || remainingMs <= 0L) {
+                            result.error("bad_args", "durationMs/remainingMs must be > 0", null)
+                        } else {
+                            val record = timerStore.start(durationMs, total, remainingMs)
+                            scheduleTimerAlarm(record)
+                            result.success(timerStateMap(record))
+                        }
+                    }
+                    "timerRestore" -> {
+                        val record = timerStore.reconcile()
+                        if (record == null ||
+                            record.isDue(SystemClock.elapsedRealtime())
+                        ) {
+                            // Nothing live: an already-due record is treated as
+                            // idle (D11), matching the pre-upgrade behavior.
+                            if (record != null) timerStore.clear()
+                            cancelTimerAlarm()
+                            result.success(null)
+                        } else {
+                            scheduleTimerAlarm(record)
+                            result.success(timerStateMap(record))
+                        }
+                    }
+                    "timerClear" -> {
+                        timerStore.clear()
+                        cancelTimerAlarm()
+                        result.success(null)
+                    }
+                    "clockSync" -> {
+                        result.success(SystemClock.elapsedRealtime())
                     }
                     "requestNotificationPermission" -> {
                         val granted = requestNotificationPermission()
@@ -280,7 +387,8 @@ class MainActivity : FlutterActivity() {
         return am.ringerMode == AudioManager.RINGER_MODE_NORMAL
     }
 
-    private fun preparePlayer(assetName: String): MediaPlayer? {
+    /** Starts asynchronous preparation; [onReady] runs on the audio thread. */
+    private fun preparePlayerAsync(assetName: String, onReady: (MediaPlayer?) -> Unit) {
         val mp = MediaPlayer()
         try {
             val resName = assetName.substringBeforeLast(".")
@@ -301,79 +409,132 @@ class MainActivity : FlutterActivity() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            mp.prepare()
-            return mp
+            mp.setOnPreparedListener { onReady(it) }
+            mp.setOnErrorListener { _, _, _ ->
+                onReady(null)
+                true
+            }
+            mp.prepareAsync()
         } catch (e: Exception) {
-            android.util.Log.e("DotMatrixTimerAudio", "preparePlayer failed for $assetName", e)
+            android.util.Log.e("DotMatrixTimerAudio", "prepare failed for $assetName", e)
             try {
                 mp.release()
             } catch (_: Exception) {
             }
-            return null
+            onReady(null)
         }
     }
 
-    private fun playSound(sfx: String) {
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (!soundEnabled()) {
-            android.util.Log.w("DotMatrixTimerAudio", "playSound skipped: ringer not normal")
-            return
-        }
+    private fun play(p: MediaPlayer) {
         try {
-            if (sfx == "start") {
-                if (startPlayer == null) startPlayer = preparePlayer("start.ogg")
-                val p = startPlayer ?: return
-                p.seekTo(0)
-                p.start()
-            } else if (sfx == "end") {
-                if (endPlayer == null) endPlayer = preparePlayer("end.ogg")
-                val p = endPlayer ?: return
-                p.seekTo(0)
-                p.start()
+            p.seekTo(0)
+            p.start()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Enqueues a chime. The request is executed on the audio thread, and if the
+     * player is still preparing it is remembered as the pending sound instead of
+     * blocking the caller.
+     */
+    private fun playSound(sfx: String) {
+        val handler = ensureAudioThread()
+        handler.post {
+            if (!soundEnabled()) {
+                android.util.Log.w("DotMatrixTimerAudio", "playSound skipped: ringer not normal")
+                return@post
             }
-        } catch (_: Exception) {}
+            when (sfx) {
+                "start" -> {
+                    val p = startPlayer
+                    if (p != null && startReady) play(p) else pendingSfx = "start"
+                }
+                "end" -> {
+                    val p = endPlayer
+                    if (p != null && endReady) play(p) else pendingSfx = "end"
+                }
+            }
+        }
     }
 
     private fun stopSoundFade() {
-        try {
-            val p = endPlayer ?: return
-            if (!p.isPlaying) return
-            Thread {
-                try {
-                    for (i in 3 downTo 0) {
-                        p.setVolume(i / 4f, i / 4f)
-                        Thread.sleep(25)
-                    }
-                    p.stop()
-                    p.setVolume(1f, 1f)
-                } catch (_: Exception) {}
-            }.start()
-        } catch (_: Exception) {}
+        val handler = ensureAudioThread()
+        handler.post {
+            // Drop any not-yet-played chime so a reset never produces a late one.
+            pendingSfx = null
+            val p = endPlayer ?: return@post
+            if (fadeInFlight) return@post
+            val playing = try {
+                p.isPlaying
+            } catch (_: Exception) {
+                false
+            }
+            if (!playing) return@post
+            fadeInFlight = true
+            try {
+                for (i in 3 downTo 0) {
+                    p.setVolume(i / 4f, i / 4f)
+                    Thread.sleep(25)
+                }
+                p.stop()
+                p.setVolume(1f, 1f)
+            } catch (_: Exception) {
+            } finally {
+                fadeInFlight = false
+            }
+        }
     }
 
-    private fun scheduleEndNotification(endMs: Long) {
+    private fun timerStateMap(record: TimerStore.Record): Map<String, Any?> {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        return mapOf(
+            "remainingMs" to record.remainingMs(nowElapsed),
+            "durationMs" to record.durationMs,
+            "total" to record.total,
+            "generation" to record.generation,
+            "endWallMs" to timerStore.displayEndWallMs(record),
+            "nowElapsedMs" to nowElapsed,
+        )
+    }
+
+    /**
+     * Same-boot completion is scheduled on the elapsed clock so wall-clock edits
+     * cannot move it and Doze cannot stretch it beyond the platform's wakeup
+     * allowance.
+     */
+    private fun scheduleTimerAlarm(record: TimerStore.Record) {
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(this, EndNotificationReceiver::class.java)
+        val trigger = record.deadlineElapsedMs
+        if (trigger <= SystemClock.elapsedRealtime()) {
+            cancelTimerAlarm()
+            return
+        }
+        val intent = Intent(this, EndNotificationReceiver::class.java).apply {
+            putExtra(EndNotificationReceiver.EXTRA_GENERATION, record.generation)
+            putExtra(EndNotificationReceiver.EXTRA_BOOT_ID, record.bootId)
+            putExtra(EndNotificationReceiver.EXTRA_DEADLINE_ELAPSED, record.deadlineElapsedMs)
+        }
         val pi = PendingIntent.getBroadcast(
             this, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endMs, pi)
-                } else {
-                    am.set(AlarmManager.RTC_WAKEUP, endMs, pi)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                // Best effort; Doze/battery policy may delay delivery.
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
             } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endMs, pi)
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
             }
         } catch (_: Exception) {
-            try { am.set(AlarmManager.RTC_WAKEUP, endMs, pi) } catch (_: Exception) {}
+            try {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun cancelEndNotification() {
+    private fun cancelTimerAlarm() {
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(this, EndNotificationReceiver::class.java)
         val pi = PendingIntent.getBroadcast(
@@ -383,5 +544,31 @@ class MainActivity : FlutterActivity() {
         if (pi != null) am.cancel(pi)
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             .cancel(1002)
+    }
+
+    /** Kept for compatibility; timer completion now always uses the store. */
+    private fun scheduleEndNotification(endMs: Long) {
+        val record = timerStore.reconcile()
+        if (record != null) {
+            scheduleTimerAlarm(record)
+        } else {
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = PendingIntent.getBroadcast(
+                this, 0, Intent(this, EndNotificationReceiver::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val trigger = SystemClock.elapsedRealtime() +
+                (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            try {
+                am.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cancelEndNotification() {
+        cancelTimerAlarm()
     }
 }
