@@ -393,7 +393,9 @@ class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
     _setKeepScreenOn(true);
     if (!isEnding) _setLowRefresh(true);
     _applyBurnInState();
-    if (_notificationsAllowed && isRunning && !_hasNativeClock) {
+    if (_notificationsAllowed && isRunning) {
+      // Refresh the ongoing notification so its chronometer reflects the
+      // freshly derived wall deadline.
       _showNotificationForTimer();
     }
     _armDeadlineTimer();
