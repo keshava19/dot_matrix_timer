@@ -1,0 +1,25 @@
+--------- beginning of main
+I/flutter (23891): The Dart VM service is listening on http://127.0.0.1:46159/ccSX7IJFMz8=/
+D/PERF_K  (23891): onCreate
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): soundPoolCreated
+D/PERF_K  (23891): playerCreated
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): onCreate
+D/PERF_K  (23891): soundPoolCreated
+D/PERF_K  (23891): playerCreated
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): onCreate
+D/PERF_K  (23891): soundPoolCreated
+D/PERF_K  (23891): playerCreated
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): onCreate
+D/PERF_K  (23891): soundPoolCreated
+D/PERF_K  (23891): playerCreated
+D/PERF_K  (23891): onCreate
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): soundPoolCreated
+D/PERF_K  (23891): playerCreated
+D/PERF_K  (23891): onCreate
+I/flutter (23891): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/PERF_K  (23891): soundPoolCreated

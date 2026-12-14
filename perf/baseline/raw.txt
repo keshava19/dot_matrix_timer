@@ -1,0 +1,6 @@
+00:00 +0: loading /home/keshava/develop/projects/dot_matrix_timer/test/perf_probe_test.dart
+00:00 +0: PERF scenarios S1a/S1b/S2/S3
+RESULT,S1a.rpPaints,20
+RESULT,S1a.sends,20
+RESULT,S1b.sends,15
+RESULT,S1b.paints,15

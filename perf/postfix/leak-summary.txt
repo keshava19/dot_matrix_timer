@@ -1,0 +1,5 @@
+phase=postfix
+onCreate=6
+playerCreated=5
+playerReleased=5
+soundPoolCreated=0

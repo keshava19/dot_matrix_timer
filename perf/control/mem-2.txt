@@ -1,0 +1,63 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 1659850 Realtime: 1659850
+
+** MEMINFO in pid 26048 [com.keshava.dotmatrix] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap    37321    37304        0       63    38464    56656    49449     2829
+  Dalvik Heap     4383     3136     1160       34     7732     5844     2922     2922
+ Dalvik Other     6216     1880       16        4    10880                           
+        Stack     1036     1036        0        0     1044                           
+    Other dev       14        0       12        0      344                           
+     .so mmap    16578      984    13100       13    51044                           
+    .jar mmap     2556        0      252        0    41564                           
+    .apk mmap      120        0        4        0     1348                           
+    .ttf mmap     3948        0     3672        0     4480                           
+    .dex mmap    11613    11608        0        0    11820                           
+    .oat mmap       43        0        0        0     1812                           
+    .art mmap     8946     7860      764       34    21684                           
+   Other mmap     4293        4     2004        0     7616                           
+        Memfd        0        0        0        0       12                           
+      Unknown    10773    10764        4       10    11248                           
+        TOTAL   107998    74576    20988      158   211092    62500    52371     5751
+ 
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:    11760                          29416
+         Native Heap:    37304                          38464
+                Code:    29776                         120848
+               Stack:     1036                           1044
+            Graphics:        0                              0
+       Private Other:    15688
+              System:    12434
+             Unknown:                                   21320
+ 
+           TOTAL PSS:   107998            TOTAL RSS:   211092       TOTAL SWAP PSS:      158
+ 
+ Objects
+               Views:       12         ViewRootImpl:        2
+         AppContexts:        8           Activities:        2
+              Assets:       22        AssetManagers:        0
+       Local Binders:       34        Proxy Binders:       69
+       Parcel memory:       12         Parcel count:       38
+    Death Recipients:        0             WebViews:        0
+ 
+ Native Allocations
+                         Count                       Total(kB)
+                        ------                         ------
+    Other (malloced):      358                             32
+ Other (nonmalloced):      148                             97
+ 
+ Shared Bitmaps
+                         Count                       Size(KB)
+                        ------                         ------
+              Mapped:        0                              0
+  (Enable debug.hwui.bitmap_ashmem_long_name sysprop to count unique bitmap allocations)
+ 
+ SQL
+         MEMORY_USED:        0
+  PAGECACHE_OVERFLOW:        0          MALLOC_SIZE:        0
+ 
+ 
