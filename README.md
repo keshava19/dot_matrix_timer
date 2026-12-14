@@ -50,7 +50,12 @@ python3 tools/gen_sounds.py
 ## Platform notes
 
 - Android: requests notification permission at app start and gracefully falls back if exact alarms are denied.
+- Android: countdown timing is based on `SystemClock.elapsedRealtime`, so it is immune to wall-clock changes (NTP, manual set, timezone) and keeps its true duration through suspend/Doze. Completion alarms use `ELAPSED_REALTIME_WAKEUP` and are validated against a persisted generation and boot identity, so a cancelled timer's stale alarm cannot notify.
+- Android: a `BOOT_COMPLETED` receiver restores an active timer after a reboot by re-deriving its deadline from the persisted wall-clock fallback and rescheduling the alarm. Because the wall fallback is used across a reboot, a clock change that happens while the device is off cannot be corrected. Restore may also wait until after first unlock, since the record uses credential-protected storage.
+- Android: if exact-alarm access is unavailable the app schedules a best-effort inexact wakeup alarm; Doze and battery policy may then delay the notification.
 - Android: active timers keep notification permission and post an ongoing timer notification while backgrounded; while backgrounded, the notification countdown is driven by a live chronometer.
+- Android: start and end chimes are prepared asynchronously on a dedicated audio thread, so the first sound never blocks the UI.
+- iOS and desktop: timing keeps the previous wall-clock semantics, including restore across process death.
 - Android: notification and launcher icons use the app's custom dot-grid assets; notification status icons are monochrome.
 - Android: in-app chimes and foreground hardware volume keys use the alarm volume stream.
 - Release downloads are per-architecture APKs (`armeabi-v7a`, `arm64-v8a`, `x86_64`) with SHA256 checksums.
