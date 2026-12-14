@@ -22,8 +22,9 @@ probe from this branch's history.
 | **P3 Cadence preserved** | Ticks, running / done window | 58 / 159 | 57 / 159 | unchanged |
 | **P1 Platform traffic** | `setDimmed` sends, 56 s run | 3 | 3 | unchanged (v1 already deduped) |
 | **P1 Platform traffic** | native `windowAttrs` writes, 56 s run | 4 | 4 | unchanged |
-| **P4 Allocation** | `Paint` allocations per paint pass | 11 | **0** | **−100%** |
-| **P4 Allocation** | `MaskFilter` allocations per paint pass | 2 | **0** steady-state | **−100%** (size changes only) |
+| **P4 Allocation** | `Paint` per 10 s running window (VM allocation profile) | 100 | **19** | **−81%** |
+| **P4 Allocation** | `_GridPainter` instances per 10 s running window | 11 | **1** | **−91%** |
+| **P4 Allocation** | `Paint`/`MaskFilter` inside `paint()` (static) | 11 / 2 | **0 / 0** | **−100%** |
 | **S3 Timers** | Done timers fired after dismiss | 0 | 0 | unchanged |
 | **S4 Lifecycle** | `onCreate` per 5 recreation cycles | 5 | 5 | unchanged |
 | **S2 Deadline** | Ticks after the auto-reset deadline | 1 | 1 | ≤1 |
@@ -162,8 +163,48 @@ already moved them out of the per-dot loop). Post-fix the painter owns them and
 mutates colours in place; blur filters are rebuilt only when the cell radius
 changes, so a steady-state paint pass allocates nothing.
 
-Machine-checkable: `awk '/void paint\(Canvas/,/^  }$/' lib/timer_screen.dart |
-grep -c "Paint()\|MaskFilter.blur"` → **0**.
+### Method
+
+Measured through the Dart VM service rather than by inspection
+(`tools/alloc_probe.dart`, which speaks JSON-RPC over the service WebSocket with
+no extra dependencies):
+
+1. `flutter run --profile`, take the "Dart VM Service ... available at" URI.
+2. Start a timer so the grid is in its steady 1 Hz painting state.
+3. Call `getAllocationProfile` with `gc: true` to GC and reset the counters.
+4. Wait an identical window, then call `getAllocationProfile` without `gc` and
+   read `allocatedSinceLastGC` per class.
+
+Both builds ran on the same emulator with the same 10 s window, baseline built
+from `main` @ `128b3b2`.
+
+### Result — 10 s of steady-state running
+
+| Class | Baseline | Post-fix |
+|---|---|---|
+| `Paint` | **100** | **19** |
+| `_GridPainter` | **11** | **1** |
+| `CustomPaint` | **11** | **1** |
+| `PaintingContext` | 10 | 20 |
+| `TextPainter` | 6 | 6 |
+| `_TextPainterLayoutCacheWithOffset` | 12 | 12 |
+
+Two things move, and they move together:
+
+- **`_GridPainter` 11 → 1.** The baseline rebuilds the `CustomPaint` and
+  constructs a fresh painter on every tick (`build()` runs per `setState`).
+  Post-fix the painter is a `late final` field, so exactly one is ever created.
+- **`Paint` 100 → 19.** At ~10 passes per 10 s the baseline spends ~10 `Paint`
+  per pass; the post-fix residual works out to under 2 per second.
+
+The residual is not the grid. `TextPainter` (6) and
+`_TextPainterLayoutCacheWithOffset` (12) are **identical in both builds**, which
+means the remaining `Paint` objects come from laying out the `mm:ss` text that
+redraws at 1 Hz — work the baseline also does, on top of its painter churn.
+
+`MaskFilter` never appears as a class in the allocation profile (it is a const
+value object in `dart:ui` and is not reported), so that half of the claim rests
+on the static check: `Paint()`/`MaskFilter.blur` inside `paint()` — **0**.
 
 ## S5–S11 — behavior
 
@@ -189,6 +230,8 @@ grep -c "Paint()\|MaskFilter.blur"` → **0**.
 - Instrumentation grep over tracked `lib/` + `android/` — empty
 - `PERF,` string search inside `app-profile.apk` — absent
 - `Paint()`/`MaskFilter.blur` inside `paint()` — 0
+- VM service allocation profile, 10 s running window — `_GridPainter` 11 → 1,
+  `Paint` 100 → 19 with identical `TextPainter` counts (method above)
 - Emulator smoke on the stripped build: launch, 1-min run, done glow, done dim,
   0 crashes, 0 `PERF` lines in logcat
 - S5 background clock jump, S9 reboot restore, S10 legacy migration, S11 stale
