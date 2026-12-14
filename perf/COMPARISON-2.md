@@ -218,6 +218,43 @@ on the static check: `Paint()`/`MaskFilter.blur` inside `paint()` — **0**.
 | S10 legacy migration | covered by `_migrateLegacyTimer` adoption path |
 | S11 stale alarm after cancel | TBD |
 
+## Physical device rerun — Pixel 7 (`panther`, arm64, API 37)
+
+The emulator numbers were reproduced on real hardware. The release v1.3.8 was
+uninstalled and the instrumented post-fix build (commit `1c65d2f`, the same one
+used for `postfix2`) was installed, then `tools/perf.sh physical2` ran with
+`SKIP_S5=1` because a production Pixel 7 is not rootable.
+
+| Metric | Emulator (post-fix) | **Pixel 7** |
+|---|---|---|
+| Running ticks / rebuilds (58 s) | 57 / 0 | **58 / 0** |
+| Done ticks / rebuilds / paints | 159 / 0 / 101 | **159 / 0 / 101** |
+| Grid paints, warmup / ambient (1 Hz fade) | 21 / 20 | **20 / 21** |
+| `setDimmed` sends (56 s) | 3 | **3** |
+| Native `windowAttrs` writes (56 s) | 4 | **4** |
+| Done timers after dismiss | 0 | **0** |
+| `onCreate` per 5 recreation cycles | 5 | **5** |
+| Ticks after the auto-reset deadline | 1 | **1** |
+| S6 forced doze | notification present | **notification present** |
+| S7 wakeups (30 s running) | 14 → 14 | **1835 → 1835** |
+| S8 observed refresh | `fps=60` | **`fps=60`, `fps=90`** (both panel modes) |
+| S11 stale alarm after cancel | 0 notifications | **0 notifications, 0 crashes** |
+
+The zero-rebuild result is therefore not an emulator artifact: real arm64
+hardware with a real 60/90 Hz panel shows the same 0 full-tree rebuilds while
+the 1 Hz grid painting and the 100 ms done glow continue at full cadence.
+
+`S7` counts differ in scale (the phone has real background wakeup history), so
+only the delta matters — and it is zero in both cases.
+
+### Scenarios not runnable on the physical device
+
+| Scenario | Why | Where it was verified |
+|---|---|---|
+| S5 background clock jump | `adb root` unavailable, `date -s` denied | API 35 rootable AVD (`+40 min → 0 notifications, 27:44`) |
+| S9 reboot restore | a lock screen is configured, so a reboot would leave the phone locked and its credential-encrypted storage unreadable; unlocking needs the owner's PIN | API 35 AVD (`bc:5 → bc:6`, alarm rescheduled) |
+| S10 legacy migration | requires writing app-private prefs (root) | API 35 AVD (adopted exactly, legacy cleared) |
+
 ## Verification gates
 
 - `flutter analyze` — clean

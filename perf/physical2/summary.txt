@@ -1,0 +1,24 @@
+S1.warmup.setDimmed=0
+S1.warmup.windowAttrs=1
+S1.warmup.paint=20
+S1.ambient.setDimmed=3
+S1.ambient.windowAttrs=3
+S1.ambient.paint=21
+S1.total.setDimmed=3
+S2.running.ticks=58
+S2.running.rebuilds=0
+S2.done.ticks_window=159
+S2.done.rebuilds_window=0
+S2.done.paints_window=101
+S2.ticksAfterAutoReset=1
+S3.doneTimerFiredAfterDismiss=0
+S4.onCreateCount=5
+S5.skipped=requires adb root to set the wall clock
+S6.notificationEntries=2
+S6.dozeForced=yes
+S7.wakeups.before=1835
+S7.wakeups.after=1835
+S7.note=batterystats only; use Perfetto for CPU idle residency
+S8.displayMode=fps=60.0
+fps=90.0
+S8.supportedModes=unknown

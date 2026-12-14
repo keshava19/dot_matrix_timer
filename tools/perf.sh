@@ -347,6 +347,7 @@ build_apk() {
 }
 
 install_apk() {
+  [ "${SKIP_INSTALL:-0}" = 1 ] && { log "SKIP_INSTALL=1, using installed app"; return; }
   local apk="$ROOT/build/app/outputs/flutter-apk/app-profile.apk"
   [ -f "$apk" ] || die "missing $apk"
   log "installing $apk"
@@ -383,7 +384,12 @@ main() {
   scenario_s2 "$out"; log "S2 done"
   scenario_s3 "$out"; log "S3 done"
   scenario_s4 "$out" 5; log "S4 done"
-  scenario_s5 "$out"; log "S5 done"
+  if [ "${SKIP_S5:-0}" = 1 ]; then
+    echo "S5.skipped=requires adb root to set the wall clock" >"$out/S5.summary"
+    log "S5 skipped (no root)"
+  else
+    scenario_s5 "$out"; log "S5 done"
+  fi
   scenario_s6 "$out"; log "S6 done"
   scenario_s7 "$out"; log "S7 done"
   scenario_s8 "$out"; log "S8 done"
@@ -399,7 +405,8 @@ main() {
     echo "device=$(adb shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
     echo "sdk=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"
     echo "date=$(date -Iseconds)"
-    echo "build=profile --target-platform android-x64 --dart-define=PERF=true"
+    echo "abi=$(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
+    echo "build=profile --dart-define=PERF=true"
   } >"$out/env.txt"
 
   log "summary:"
