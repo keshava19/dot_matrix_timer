@@ -203,4 +203,36 @@ void main() {
     expect(visual.pulse, isFalse);
     expect(visual.litIntensity, 1.0);
   });
+
+  test('head-dot fading advances per second while running (D10)', () {
+    // The AMOLED head-dot fade is a per-second visual: sampling it only at
+    // phase boundaries would freeze it. Assert it changes every second inside
+    // the first ambient minute and that it resets at the minute boundary.
+    double headAt(int seconds) => BurnInPolicy.calculate(
+          state: BurnInLifecycle.running,
+          elapsed: Duration(seconds: seconds),
+          doneElapsed: Duration.zero,
+          timeSinceTouch: null,
+          reducedMotion: false,
+          config: config,
+        ).headIntensity;
+
+    final samples = [for (var s = 31; s < 60; s++) headAt(s)];
+    for (var i = 1; i < samples.length; i++) {
+      expect(samples[i], lessThan(samples[i - 1]),
+          reason: 'head intensity must decrease each second');
+    }
+    // New minute restarts the fade at full intensity.
+    expect(headAt(60), closeTo(1.0, 0.001));
+    expect(headAt(61), lessThan(headAt(60)));
+  });
+
+  test('BurnInVisual implements value equality', () {
+    const a = BurnInVisual(litIntensity: 0.5, shiftIndex: 2);
+    const b = BurnInVisual(litIntensity: 0.5, shiftIndex: 2);
+    const c = BurnInVisual(litIntensity: 0.6, shiftIndex: 2);
+    expect(a, b);
+    expect(a.hashCode, b.hashCode);
+    expect(a, isNot(c));
+  });
 }

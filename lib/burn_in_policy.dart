@@ -79,6 +79,37 @@ class BurnInVisual {
   final BurnInPhase phase;
   final bool doneFullGlow;
   final bool allowSleep;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BurnInVisual &&
+          other.brightnessOverride == brightnessOverride &&
+          other.litIntensity == litIntensity &&
+          other.headIntensity == headIntensity &&
+          other.unlitColor == unlitColor &&
+          other.readoutOpacity == readoutOpacity &&
+          other.hintOpacity == hintOpacity &&
+          other.pulse == pulse &&
+          other.shiftIndex == shiftIndex &&
+          other.phase == phase &&
+          other.doneFullGlow == doneFullGlow &&
+          other.allowSleep == allowSleep;
+
+  @override
+  int get hashCode => Object.hash(
+        brightnessOverride,
+        litIntensity,
+        headIntensity,
+        unlitColor,
+        readoutOpacity,
+        hintOpacity,
+        pulse,
+        shiftIndex,
+        phase,
+        doneFullGlow,
+        allowSleep,
+      );
 }
 
 class BurnInPolicy {
